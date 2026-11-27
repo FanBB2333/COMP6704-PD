@@ -1,0 +1,4 @@
+# Extra agent loops for actor_rollout_ref.rollout.agent.agent_loop_config_path;
+# length_control.main fills in this file's absolute path.
+- name: length_single_turn
+  _target_: length_control.agent_loop.LengthSingleTurnAgentLoop

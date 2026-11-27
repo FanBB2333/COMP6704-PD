@@ -1,0 +1,116 @@
+# verl 0.9.1 ppo_trainer + primal-dual reward shaping. GRPO defaults follow the LEASH
+# release script (leash_r1_1.5b_target4k.sh in the LEASH code) and paper Sec. 3.1;
+# scripts/run_train.sh overrides the sizes that depend on the machine.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - _self_
+
+# length_control/primal_dual.py. The default is LEASH: one length constraint with its
+# two-sided dual, bound 0 and the fixed step rule.
+primal_dual:
+  enable: true
+  step_rule: fixed
+  lambda_lr: 0.005
+  momentum: 0.9
+  lambda_max: 1.0
+  augmented_rho: null
+  augmented_primal: true
+  augmented_scale_by_bound: false
+  reward_min: -1.0
+  reward_max: 1.0
+  # shaped: penalty in the reward (LEASH); decoupled: costs subtracted after GRPO normalization.
+  advantage: shaped
+  # accuracy: maximize E[score]; length: maximize -E[L] / objective_length, with an accuracy constraint.
+  objective: accuracy
+  objective_length: null
+  constraints:
+    - name: length
+      kind: length_hinge
+      target: 4096
+      bound: 0.0
+      lambda_init: 0.1
+      dual: leash
+
+# ThinkPrune-style baseline (Hou et al. 2025), used with primal_dual.enable=false: a response
+# longer than the current cap scores -1; schedule is [[first_step, cap], ...].
+length_cap:
+  enable: false
+  schedule: []
+
+# LASER-DE baseline (Liu et al. 2025, length_control/laser.py), used with primal_dual.enable=false:
+# difficulty-aware step bonus alpha for correct responses within L_A(d) and for wrong ones beyond it.
+laser:
+  enable: false
+  target: 4096
+  alpha: 0.5
+  interval: 0
+  update_every: 20
+  max_length: 1024
+  explore: true
+
+algorithm:
+  adv_estimator: grpo
+  use_kl_in_reward: false
+  kl_ctrl:
+    kl_coef: 0.0
+
+data:
+  prompt_key: prompt
+  truncation: left
+  max_prompt_length: 1024
+  max_response_length: 32768
+  filter_overlong_prompts: true
+
+actor_rollout_ref:
+  model:
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+  actor:
+    use_kl_loss: false
+    kl_loss_coef: 0.0
+    entropy_coeff: 0.0
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28
+    clip_ratio_c: 10.0
+    loss_agg_mode: token-mean
+    use_dynamic_bsz: true
+    ppo_micro_batch_size_per_gpu: 1
+    grad_clip: 1.0
+    optim:
+      lr: 1.0e-6
+      weight_decay: 0.1
+  rollout:
+    name: vllm
+    # Single-turn loop that also fits DeepSeek-R1-Distill tokenizers (length_control/agent_loop.py).
+    agent:
+      default_agent_loop: length_single_turn
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    val_kwargs:
+      temperature: 0.6
+      top_p: 0.95
+      top_k: -1
+      do_sample: true
+      n: 8
+
+reward:
+  custom_reward_function:
+    path: pkg://length_control.reward
+    name: compute_score
+  # The naive manager plus response_length in reward_extra_info (per-benchmark val lengths).
+  reward_manager:
+    source: importlib
+    name: LengthRewardManager
+    module:
+      path: pkg://length_control.reward_manager
+
+trainer:
+  project_name: length-control
+  logger: ["console"]
+  val_before_train: false
+  resume_mode: auto
